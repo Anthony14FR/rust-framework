@@ -83,7 +83,7 @@ fn creating_a_table_compiles_for_sqlite() {
     assert_eq!(
         sql(&sqlite().schema().create("posts", posts)),
         [
-            "create table `posts` (`id` integer primary key autoincrement not null, `user_id` integer not null, `title` varchar not null, `slug` varchar not null, `body` text null, `status` varchar not null default 'draft', `votes` integer not null default 0, `price` numeric not null default (-1.5), `featured` tinyint(1) not null default 0, `tags` text null, `quantity` integer not null default 1, `total` integer generated always as (`price` * `quantity`) stored, `published_at` datetime null default current_timestamp, `created_at` datetime null, `updated_at` datetime null, `deleted_at` datetime null, constraint `posts_user_id_foreign` foreign key (`user_id`) references `users` (`id`) on delete cascade, constraint `posts_votes_check` check (`votes` >= 0))",
+            "create table `posts` (`id` integer primary key autoincrement not null, `user_id` integer not null, `title` varchar not null, `slug` varchar not null, `body` text null, `status` varchar not null default 'draft', `votes` integer not null default 0, `price` numeric not null default (-1.5), `featured` tinyint(1) not null default 0, `tags` text null, `quantity` integer not null default 1, `total` integer generated always as (`price` * `quantity`) stored, `published_at` datetime null default (replace(strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'), '.000+', '+')), `created_at` datetime null, `updated_at` datetime null, `deleted_at` datetime null, constraint `posts_user_id_foreign` foreign key (`user_id`) references `users` (`id`) on delete cascade, constraint `posts_votes_check` check (`votes` >= 0))",
             "create unique index `posts_slug_unique` on `posts` (`slug`)",
             "create index `posts_user_id_published_at_index` on `posts` (`user_id`, `published_at`)",
         ]
@@ -1465,6 +1465,42 @@ async fn column_values_round_trip_on_sqlite() -> laravel::Result<()> {
     let directory = tempfile::tempdir()?;
     let url = format!("sqlite://{}?mode=rwc", directory.path().join("values.sqlite").display());
     column_values_round_trip(connect(&url)).await
+}
+
+/// SQLite compares times as text, so a timestamp's current time default is written the way the
+/// framework writes a timestamp. Otherwise rows that took the default sort before the day's others...
+#[tokio::test]
+async fn sqlite_writes_current_timestamp_defaults_like_bound_timestamps() -> laravel::Result<()> {
+    use laravel::time::Timestamp;
+
+    let db = sqlite();
+    db.schema()
+        .create("events", |table| {
+            table.id();
+            table.timestamp("happened_at").use_current();
+            table.timestamp("seen_at").precision(0).use_current();
+        })
+        .await?;
+    let now = Timestamp::now();
+    let midnight = Timestamp::from_second(now.as_second() - now.as_second().rem_euclid(86_400))?;
+    db.table("events").insert(values! { id: 1 }).await?;
+    db.table("events")
+        .insert(values! { id: 2, happened_at: now, seen_at: now })
+        .await?;
+
+    for column in ["happened_at", "seen_at"] {
+        let events = db.table("events").filter(col(column).ge(midnight));
+        assert_eq!(events.count().await?, 2, "{column}");
+        let default = db.table("events").filter(col("id").eq(1));
+        let written = default.value::<Timestamp>(column).await?.unwrap();
+        assert!(written >= midnight, "{column}");
+        let text = default.value::<String>(column).await?.unwrap();
+        assert!(text.contains('T') && text.ends_with("+00:00"), "{column}: {text}");
+        assert!(!text.contains(".000+"), "{column}: {text}");
+    }
+    let seconds = db.table("events").filter(col("id").eq(1)).value::<String>("seen_at");
+    assert!(!seconds.await?.unwrap().contains('.'));
+    Ok(())
 }
 
 #[cfg(feature = "database-postgres")]

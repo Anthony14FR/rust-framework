@@ -1046,6 +1046,11 @@ fn current_timestamp(driver: Driver, kind: &Type) -> String {
         {
             format!("current_timestamp({precision})")
         }
+        // SQLite compares times as text, so its default matches how a timestamp is written...
+        (Driver::Sqlite, Type::Timestamp { precision: 0 }) => "(strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))".into(),
+        (Driver::Sqlite, Type::Timestamp { .. }) => {
+            "(replace(strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'), '.000+', '+'))".into()
+        }
         _ => "current_timestamp".into(),
     }
 }
