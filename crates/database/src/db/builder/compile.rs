@@ -1132,8 +1132,8 @@ impl Compiler<'_> {
     }
 
     /// `column = value`. Writes to keys of one JSON column combine into one assignment, because a
-    /// column can only be assigned once.
-    fn assignments(&mut self, values: &Values) -> Result<()> {
+    /// column can only be assigned once. A JSON write names its column's table after `source`.
+    fn assignments(&mut self, values: &Values, source: Option<&Source>) -> Result<()> {
         let mut json_columns: Vec<&str> = Vec::new();
         let mut assigned = 0;
         for (target, value) in &values.0 {
@@ -1159,16 +1159,23 @@ impl Compiler<'_> {
                     _ => None,
                 })
                 .collect();
-            self.json_write(name, &writes)?;
+            self.json_write(source, name, &writes)?;
         }
 
         Ok(())
     }
 
-    fn json_write(&mut self, name: &str, writes: &[(&[JsonKey], &Expr)]) -> Result<()> {
+    fn json_write(&mut self, source: Option<&Source>, name: &str, writes: &[(&[JsonKey], &Expr)]) -> Result<()> {
         match self.driver {
             Driver::Postgres => {
                 self.sql.push_str(&"jsonb_set(".repeat(writes.len()));
+                if let Some(Source(SourceKind::Table { name: table, alias })) = source {
+                    match alias {
+                        Some(alias) => self.identifier(alias),
+                        None => self.sql.push_str(&table.quoted(self.driver)),
+                    }
+                    self.sql.push('.');
+                }
                 self.identifier(name);
                 self.sql.push_str("::jsonb");
                 for (json, value) in writes {
@@ -1327,7 +1334,9 @@ impl Compiler<'_> {
                     Driver::MySql => self.sql.push_str(" as `excluded` on duplicate key update "),
                     Driver::MariaDb => self.sql.push_str(" on duplicate key update "),
                 }
-                self.assignments(updates)?;
+                // PostgreSQL's update sees both the table's row and `excluded`, so the column a
+                // JSON path writes into must name its table.
+                self.assignments(updates, (self.driver == Driver::Postgres).then_some(table))?;
             }
         }
         match returning {
@@ -1375,7 +1384,7 @@ impl Compiler<'_> {
         self.sql.push_str("update ");
         self.table("update", &query.from, true)?;
         self.sql.push_str(" set ");
-        self.assignments(values)?;
+        self.assignments(values, None)?;
         self.filter(" where ", &query.filter)
     }
 

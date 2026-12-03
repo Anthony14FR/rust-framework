@@ -782,6 +782,45 @@ async fn mariadb_upserts_read_the_new_values_with_values() {
     );
 }
 
+/// PostgreSQL's upsert sees both the table's row and `excluded`, so a JSON write names its table.
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+async fn postgres_upserts_write_json_paths_into_the_tables_row() {
+    let upsert = async |connection: &AnyConnection| {
+        connection
+            .table("users")
+            .upsert(
+                values! { email: "a@example.com" },
+                ["email"],
+                values! { "options->theme": "dark" },
+            )
+            .await
+    };
+    let aliased = async |connection: &AnyConnection| {
+        connection
+            .table("users as u")
+            .upsert(
+                values! { email: "a@example.com" },
+                ["email"],
+                values! { "options->theme": "dark" },
+            )
+            .await
+    };
+
+    assert_eq!(
+        written_sql(&postgres(), upsert).await,
+        [
+            r#"insert into "users" ("email") values ($1) on conflict ("email") do update set "options" = jsonb_set("users"."options"::jsonb, '{"theme"}', $2)"#
+        ]
+    );
+    assert_eq!(
+        written_sql(&postgres(), aliased).await,
+        [
+            r#"insert into "users" as "u" ("email") values ($1) on conflict ("email") do update set "options" = jsonb_set("u"."options"::jsonb, '{"theme"}', $2)"#
+        ]
+    );
+}
+
 #[tokio::test]
 async fn reads_that_need_one_query_shape_fail_before_running() {
     assert_eq!(
@@ -1447,6 +1486,14 @@ async fn json_paths() -> laravel::Result<()> {
             .to_string()
             .contains("JSON path key")
     );
+    users()
+        .upsert(
+            values! { name: "Json", email: "json@example.com" },
+            ["email"],
+            values! { "options->theme": "light" },
+        )
+        .await?;
+    assert_eq!(json_user.value::<String>("options->theme").await?, Some("light".into()));
     json_user.delete().await?;
 
     Ok(())
