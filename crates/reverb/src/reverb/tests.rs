@@ -291,6 +291,22 @@ async fn presence_channels_track_members_across_their_tabs() {
 }
 
 #[tokio::test]
+async fn a_member_subscribing_again_on_the_same_connection_isnt_announced_again() {
+    let server = Server::start(|_| {}).await;
+    let taylor = json!({ "user_id": 1, "user_info": { "name": "Taylor" } });
+    let mut first = server.browser().await;
+    let mut jess = server.browser().await;
+
+    jess.subscribe("presence-team.1", Some(json!({ "user_id": 2 }))).await;
+    first.subscribe("presence-team.1", Some(taylor.clone())).await;
+    assert_eq!(jess.receive().await["event"], "pusher_internal:member_added");
+
+    let here = first.subscribe("presence-team.1", Some(taylor)).await;
+    assert_eq!(here["data"]["presence"]["ids"], json!([2, 1]));
+    jess.receives_nothing().await;
+}
+
+#[tokio::test]
 async fn whispers_reach_other_members_with_the_senders_user_id() {
     let server = Server::start(|_| {}).await;
     let mut taylor = server.browser().await;

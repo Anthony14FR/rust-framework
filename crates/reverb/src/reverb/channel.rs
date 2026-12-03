@@ -155,6 +155,15 @@ impl Channel {
     /// Adds `socket`'s subscription, replacing one it already has. Returns whether the
     /// subscriber joins a presence channel as a new member, which the other members are told.
     pub(super) fn subscribe(&mut self, socket: SocketId, subscriber: Subscriber) -> bool {
+        // A connection that subscribes again as the same user keeps its place as a member.
+        if let Some(existing) = self.subscribers.get_mut(&socket)
+            && existing.user.is_some()
+            && existing.user == subscriber.user
+        {
+            *existing = subscriber;
+            return false;
+        }
+
         self.unsubscribe(&socket);
         let joins = self.kind == Kind::Presence
             && match &subscriber.user {
