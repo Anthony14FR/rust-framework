@@ -155,9 +155,9 @@ impl Channel {
     /// Adds `socket`'s subscription, replacing one it already has. Returns whether the
     /// subscriber joins a presence channel as a new member, which the other members are told.
     pub(super) fn subscribe(&mut self, socket: SocketId, subscriber: Subscriber) -> bool {
-        // A connection that subscribes again as the same user keeps its place as a member.
+        // A connection that subscribes again as the same user, or again without one, keeps its
+        // place as a member.
         if let Some(existing) = self.subscribers.get_mut(&socket)
-            && existing.user.is_some()
             && existing.user == subscriber.user
         {
             *existing = subscriber;
@@ -481,5 +481,16 @@ mod tests {
             subscription_data(&channel),
             json!({ "presence": { "count": 1, "ids": [7], "hash": { "7": {} } } })
         );
+    }
+
+    #[test]
+    fn a_connection_subscribing_again_without_a_user_id_doesnt_join_again() {
+        let mut channel = Channel::new("presence-team.1");
+        assert!(subscribe(&mut channel, "1.1", json!({})));
+        assert!(!subscribe(&mut channel, "1.1", json!({})));
+
+        channel.unsubscribe(&SocketId("1.1".into()));
+        assert!(channel.is_empty());
+        assert_eq!(channel.anonymous, 0);
     }
 }
