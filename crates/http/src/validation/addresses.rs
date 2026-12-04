@@ -1,10 +1,23 @@
 use std::cell::Cell;
+use std::sync::LazyLock;
 
 use email_address::EmailAddress;
+use regex::Regex;
 use url::{SyntaxViolation, Url};
 
+// Zero-width joiners are allowed only between non-ASCII characters, where emoji sequences and
+// some scripts need them. IDNA also checks where they may appear in a domain.
+static NON_PRINTING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"[\p{Cc}\p{Cf}\p{Co}--\x{200C}\x{200D}]",
+        r"|(?:^|[\x00-\x7F])[\x{200C}\x{200D}]",
+        r"|[\x{200C}\x{200D}](?:[\x00-\x7F]|$)",
+    ))
+    .expect("valid non-printing pattern")
+});
+
 pub fn valid_email(value: &str) -> bool {
-    if value.chars().any(char::is_control) {
+    if NON_PRINTING.is_match(value) {
         return false;
     }
     let Some((local, domain)) = value.rsplit_once('@') else {
@@ -26,7 +39,7 @@ pub fn valid_email(value: &str) -> bool {
 }
 
 pub(super) fn valid_url(value: &str, schemes: &[impl AsRef<str>]) -> bool {
-    if value.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+    if NON_PRINTING.is_match(value) || value.chars().any(|c| c.is_whitespace() || c == '\\') {
         return false;
     }
     let Some((scheme, rest)) = value.split_once("://") else {

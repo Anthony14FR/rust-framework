@@ -792,9 +792,10 @@ impl Rule {
 
     /// Requires a single email address, including international local parts and domains.
     ///
-    /// The rule rejects display names, comments, domain literals, and control characters. The
-    /// local part may be up to 64 UTF-8 bytes. The full address may be up to 254 bytes after the
-    /// rule converts its domain to ASCII for checking. The rule doesn't change the input.
+    /// The rule rejects display names, comments, domain literals, and non-printing characters such
+    /// as control characters and zero-width spaces. The local part may be up to 64 UTF-8 bytes.
+    /// The full address may be up to 254 bytes after the rule converts its domain to ASCII for
+    /// checking. The rule doesn't change the input.
     ///
     /// ```
     /// use laravel::validation::{Rule, Rules};
