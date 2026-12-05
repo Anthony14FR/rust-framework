@@ -796,6 +796,21 @@ async fn reads_that_need_one_query_shape_fail_before_running() {
     );
 }
 
+/// PostgreSQL reads a JSON path as text, so incrementing it casts the value to a number, and a missing
+/// key is written as JSON's null rather than nulling the whole column.
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+async fn postgres_increments_json_paths_as_numbers() {
+    let increment = async |connection: &AnyConnection| connection.table("users").increment("options->size", 2).await;
+
+    assert_eq!(
+        written_sql(&postgres(), increment).await,
+        [
+            r#"update "users" set "options" = jsonb_set("options"::jsonb, '{"size"}', coalesce(to_jsonb(("options"->>'size')::numeric + $1), 'null'))"#
+        ]
+    );
+}
+
 #[tokio::test]
 async fn invalid_writes_fail_before_running() {
     let users = sqlite().table("users");
@@ -1438,6 +1453,23 @@ async fn json_paths() -> laravel::Result<()> {
             .await?,
         1
     );
+    json_user.increment("options->size", 2).await?;
+    assert_eq!(
+        users()
+            .filter(col("options->size").eq(7) & (col("options->size") * 2).eq(14))
+            .count()
+            .await?,
+        1
+    );
+    json_user.increment("options->missing", 1).await?;
+    assert_eq!(
+        users()
+            .filter(col("email").eq("json@example.com") & col("options->missing").is_null())
+            .count()
+            .await?,
+        1
+    );
+    assert_eq!(json_user.value::<String>("options->theme").await?, Some("dark".into()));
     assert!(
         users()
             .filter(col("options->the'me").eq("dark"))

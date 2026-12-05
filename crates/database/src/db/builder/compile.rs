@@ -721,6 +721,13 @@ impl Compiler<'_> {
 
     /// Parenthesize a nested operation that binds looser than its parent, or as loosely on the right.
     fn arithmetic_operand(&mut self, expr: &Expr, parent: Arithmetic, right: bool) -> Result<()> {
+        // PostgreSQL reads a JSON path as text with `->>`, which binds looser than arithmetic, so the
+        // value is parenthesized and cast to a number...
+        if let (Driver::Postgres, ExprKind::Json(_)) = (self.driver, &expr.0) {
+            self.cast_operand(expr)?;
+            self.sql.push_str("::numeric");
+            return Ok(());
+        }
         let precedence = |arithmetic| match arithmetic {
             Arithmetic::Add | Arithmetic::Subtract => 1,
             Arithmetic::Multiply | Arithmetic::Divide | Arithmetic::Remainder => 2,
@@ -1188,10 +1195,12 @@ impl Compiler<'_> {
                     self.sql.push_str("}', ");
                     match &value.0 {
                         ExprKind::Value(value) => self.bind(Value::Json(Some(value.to_encoded_json()?))),
+                        // `jsonb_set` returns null when the value is null, which would erase the whole
+                        // column, so a null value is written as JSON's null, like the other drivers...
                         _ => {
-                            self.sql.push_str("to_jsonb(");
+                            self.sql.push_str("coalesce(to_jsonb(");
                             self.expr(value)?;
-                            self.sql.push(')');
+                            self.sql.push_str("), 'null')");
                         }
                     }
                     self.sql.push(')');
