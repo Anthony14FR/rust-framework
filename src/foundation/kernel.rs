@@ -557,7 +557,18 @@ where
     if matches!(status, 100..=199 | 204 | 304) {
         line.status = status;
     }
-    response.map(|body| Body::new(Logged { body, line, status }))
+    let unsent = response
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse().ok());
+    response.map(|body| {
+        Body::new(Logged {
+            body,
+            line,
+            status,
+            unsent,
+        })
+    })
 }
 
 /// Race `fut` against the shutdown cut-off without subscribing to the shutdown watch channel
@@ -680,6 +691,9 @@ struct Logged {
     body: Body,
     line: RequestLine,
     status: u16,
+    /// The bytes still to send of a body with a `Content-Length`. The server stops polling such a
+    /// body, a file's for example, once it has sent that many bytes, so it never sees its end.
+    unsent: Option<u64>,
 }
 
 impl HttpBody for Logged {
@@ -689,8 +703,14 @@ impl HttpBody for Logged {
     fn poll_frame(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
         let this = self.get_mut();
         let polled = Pin::new(&mut this.body).poll_frame(cx);
-        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
-            this.line.status = this.status;
+        match &polled {
+            Poll::Ready(None | Some(Err(_))) => this.line.status = this.status,
+            Poll::Ready(Some(Ok(frame))) => {
+                if let (Some(unsent), Some(data)) = (&mut this.unsent, frame.data_ref()) {
+                    *unsent = unsent.saturating_sub(data.len() as u64);
+                }
+            }
+            Poll::Pending => {}
         }
         polled
     }
@@ -707,8 +727,8 @@ impl HttpBody for Logged {
 impl Drop for Logged {
     fn drop(&mut self) {
         // The server stops polling a body that reports its end, such as an empty one or the last...
-        // frame of one with a known length...
-        if self.body.is_end_stream() {
+        // frame of one with a known length, or once it has sent the body's `Content-Length`...
+        if self.body.is_end_stream() || self.unsent == Some(0) {
             self.line.status = self.status;
         }
     }

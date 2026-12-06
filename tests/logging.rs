@@ -101,10 +101,25 @@ async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (lines, _guard) = Lines::capture();
+    let large = "x".repeat(1024 * 1024);
+    let root = TempDir::with_files(
+        "logged-responses",
+        &[
+            ("public/robots.txt", "User-agent: *\n"),
+            ("public/empty.txt", ""),
+            ("public/large.txt", &large),
+            ("storage/app/export.csv", "id\n1\n"),
+        ],
+    );
+    let base = root.to_path_buf();
     let app = Application::configure()
         .replace_env(Env::from_iter([("APP_ENV", "local")]))
+        .with_config(move |config, _| config.app.base_path = base)
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
+                route.get("/export", || async {
+                    laravel::http::File::download("storage/app/export.csv")
+                });
                 route.get("/report", || async {
                     Streamed::channel(async |sender| {
                         for part in ["one\n", "two\n", "three\n"] {
@@ -193,6 +208,11 @@ async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() 
 
     get_over_tcp(address, "/cached").await;
     assert_eq!(line("/cached").await["fields"]["status"], 304);
+
+    for path in ["/robots.txt", "/empty.txt", "/large.txt", "/export"] {
+        get_over_tcp(address, path).await;
+        assert_eq!(line(path).await["fields"]["status"], 200, "{path}");
+    }
 
     for path in ["/stream", "/events", "/download", "/slow"] {
         leave(path).await;
