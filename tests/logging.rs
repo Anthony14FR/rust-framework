@@ -120,6 +120,16 @@ async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() 
                 route.get("/export", || async {
                     laravel::http::File::download("storage/app/export.csv")
                 });
+                route.get("/half", || async {
+                    (
+                        [(laravel::http::header::CONTENT_LENGTH, "100")],
+                        Streamed::channel(async |sender| {
+                            sender.send("first\n").await?;
+                            std::future::pending::<()>().await;
+                            Ok(())
+                        }),
+                    )
+                });
                 route.get("/report", || async {
                     Streamed::channel(async |sender| {
                         for part in ["one\n", "two\n", "three\n"] {
@@ -167,8 +177,8 @@ async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() 
         .unwrap();
     let server = tokio::spawn(app.serve(address));
 
-    let line = async |path: &str| {
-        let prefix = format!("GET {path} ");
+    let line = async |method: &str, path: &str| {
+        let prefix = format!("{method} {path} ");
         for _ in 0..500 {
             if let Some(line) = lines.json().into_iter().find(|line| {
                 line["fields"]["message"]
@@ -179,7 +189,7 @@ async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() 
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("no line for {path}: {:#?}", lines.json());
+        panic!("no line for {method} {path}: {:#?}", lines.json());
     };
     // Read the response's first bytes, if any, and leave...
     let leave = async |path: &str| {
@@ -198,7 +208,7 @@ async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() 
     let started = std::time::Instant::now();
     let body = get_over_tcp(address, "/report").await;
     assert_eq!(body, "one\ntwo\nthree\n");
-    let report = line("/report").await;
+    let report = line("GET", "/report").await;
     assert_eq!(report["fields"]["status"], 200);
     let logged = report["fields"]["duration_ms"].as_f64().unwrap();
     assert!(
@@ -207,22 +217,24 @@ async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() 
     );
 
     get_over_tcp(address, "/cached").await;
-    assert_eq!(line("/cached").await["fields"]["status"], 304);
+    assert_eq!(line("GET", "/cached").await["fields"]["status"], 304);
 
     for path in ["/robots.txt", "/empty.txt", "/large.txt", "/export"] {
         get_over_tcp(address, path).await;
-        assert_eq!(line(path).await["fields"]["status"], 200, "{path}");
+        assert_eq!(line("GET", path).await["fields"]["status"], 200, "{path}");
     }
 
-    for path in ["/stream", "/events", "/download", "/slow"] {
+    request_over_tcp(address, "HEAD", "/missing").await;
+    assert_eq!(line("HEAD", "/missing").await["fields"]["status"], 404, "HEAD /missing");
+
+    for path in ["/stream", "/events", "/download", "/slow", "/half"] {
         leave(path).await;
-        assert_eq!(line(path).await["fields"]["status"], 499, "{path}");
+        assert_eq!(line("GET", path).await["fields"]["status"], 499, "{path}");
     }
     server.abort();
 }
 
-/// The body of a `GET` to `path` over HTTP/1.0, which ends the response by closing the connection.
-async fn get_over_tcp(address: std::net::SocketAddr, path: &str) -> String {
+async fn request_over_tcp(address: std::net::SocketAddr, method: &str, path: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let mut client = loop {
@@ -232,12 +244,17 @@ async fn get_over_tcp(address: std::net::SocketAddr, path: &str) -> String {
         }
     };
     client
-        .write_all(format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").as_bytes())
+        .write_all(format!("{method} {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").as_bytes())
         .await
         .unwrap();
     let mut response = String::new();
     client.read_to_string(&mut response).await.unwrap();
     response.split_once("\r\n\r\n").unwrap().1.to_owned()
+}
+
+/// The body of a `GET` to `path` over HTTP/1.0, which ends the response by closing the connection.
+async fn get_over_tcp(address: std::net::SocketAddr, path: &str) -> String {
+    request_over_tcp(address, "GET", path).await
 }
 
 #[tokio::test]

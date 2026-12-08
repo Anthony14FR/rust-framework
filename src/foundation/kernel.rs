@@ -507,6 +507,7 @@ where
     S: Service<axum::extract::Request, Response = Response, Error = Infallible> + Send + 'static,
     S::Future: Send,
 {
+    let is_head = *request.method() == Method::HEAD;
     let has_span = !span.is_disabled();
     let context = kernel.context(&request, origin, &id);
     let line = (has_span || handling.log).then(|| RequestLine {
@@ -554,13 +555,22 @@ where
     };
 
     // The server drops the body of a response that can't have one unread...
-    if matches!(status, 100..=199 | 204 | 304) {
+    if is_head || matches!(status, 100..=199 | 204 | 304) {
         line.status = status;
     }
-    let unsent = response
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|length| length.to_str().ok()?.parse().ok());
+    let unsent = (!response.headers().contains_key(header::TRANSFER_ENCODING))
+        .then(|| {
+            response.body().size_hint().exact().or_else(|| {
+                response
+                    .headers()
+                    .get(header::CONTENT_LENGTH)?
+                    .to_str()
+                    .ok()?
+                    .parse()
+                    .ok()
+            })
+        })
+        .flatten();
     response.map(|body| {
         Body::new(Logged {
             body,
